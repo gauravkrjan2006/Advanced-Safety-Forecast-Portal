@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Safety & 7-Day Forecast Portal</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        :root {
+            --danger: #dc2626; --warning: #ca8a04; --severe: #7e22ce; --safe: #16a34a; --primary: #1e40af;
+        }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', sans-serif; background: #0f172a; padding: 15px; color: #1e293b; }
+        .container { max-width: 1550px; margin: auto; background: #fff; border-radius: 15px; overflow: hidden; box-shadow: 0 20px 50px rgba(0,0,0,0.5); }
+        
+        header { background: linear-gradient(135deg, #111827, #1e3a8a); color: white; padding: 20px; text-align: center; }
+        
+        /* Search Bar */
+        .search-section { padding: 15px 20px; background: #f8fafc; display: flex; gap: 10px; border-bottom: 1px solid #e2e8f0; flex-wrap: wrap; }
+        .search-input { flex: 1; padding: 12px; border: 2px solid #cbd5e1; border-radius: 8px; font-size: 15px; }
+        .btn { padding: 12px 20px; border: none; border-radius: 8px; cursor: pointer; font-weight: bold; transition: 0.2s; color: white; }
+        .btn-search { background: var(--primary); }
+        .btn-loc { background: #059669; }
+        .btn:hover { opacity: 0.9; transform: scale(1.02); }
+
+        .main-grid { display: grid; grid-template-columns: 420px 1fr; min-height: 800px; }
+        .sidebar { padding: 20px; background: #f1f5f9; overflow-y: auto; max-height: 850px; border-right: 1px solid #e2e8f0; }
+
+        /* Forecast Styling */
+        .forecast-container { margin-top: 20px; background: white; border-radius: 10px; padding: 15px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
+        .forecast-day { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #f1f5f9; }
+        .forecast-day:last-child { border: none; }
+        .f-icon { font-size: 1.4rem; width: 35px; text-align: center; }
+        .f-temp { font-weight: bold; min-width: 80px; text-align: right; }
+
+        /* Alerts */
+        .alert-card { padding: 15px; border-radius: 10px; margin-bottom: 12px; border-left: 6px solid; animation: pulse 2s infinite; }
+        .alert-high { background: #fffbeb; border-color: var(--warning); color: #854d0e; }
+        .alert-critical { background: #fef2f2; border-color: var(--danger); color: #991b1b; }
+        .alert-toxic { background: #faf5ff; border-color: var(--severe); color: #6b21a8; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.8; } }
+
+        /* Map */
+        .map-wrapper { position: relative; }
+        #weatherMap, #liveMap { width: 100%; height: 100%; min-height: 800px; }
+        .map-nav { position: absolute; top: 15px; left: 15px; z-index: 1000; background: white; padding: 5px; border-radius: 8px; display: flex; gap: 5px; box-shadow: 0 4px 15px rgba(0,0,0,0.2); }
+        .nav-btn { padding: 8px 15px; border: none; cursor: pointer; border-radius: 5px; font-weight: 600; }
+        .nav-btn.active { background: var(--primary); color: white; }
+
+        @media (max-width: 1000px) { .main-grid { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <header>
+        <h1>🛡️ Advanced Safety & Forecast Portal</h1>
+        <p>Live GPS Tracking | Fog Hazards | AQI Mask Alerts | 7-Day Forecast</p>
+    </header>
+
+    <div class="search-section">
+        <input type="text" id="cityInput" class="search-input" placeholder="Search City Name (e.g., Delhi, New York, Beijing)...">
+        <button class="btn btn-search" onclick="searchByCity()">Analyze</button>
+        <button class="btn btn-loc" onclick="detectMyLocation()">📍 Live My Location</button>
+    </div>
+
+    <div class="main-grid">
+        <div class="sidebar" id="sidebar">
+            <div style="text-align:center; padding-top:100px; color:#64748b;">
+                <h3>Systems Ready</h3>
+                <p>Use GPS or Search to initialize safety monitoring.</p>
+            </div>
+        </div>
+
+        <div class="map-wrapper">
+            <div class="map-nav">
+                <button class="nav-btn active" id="btnS" onclick="toggleMap('s')">Satellite</button>
+                <button class="nav-btn" id="btnI" onclick="toggleMap('i')">Interactive</button>
+            </div>
+            <iframe id="weatherMap" src="https://zoom.earth/#view=20,77,5z/overlays=wind,precip" frameborder="0"></iframe>
+            <div id="liveMap" style="display: none;"></div>
+        </div>
+    </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+    let lMap = null, lMarker = null;
+
+    function toggleMap(type) {
+        document.getElementById('weatherMap').style.display = type === 's' ? 'block' : 'none';
+        document.getElementById('liveMap').style.display = type === 'i' ? 'block' : 'none';
+        document.getElementById('btnS').classList.toggle('active', type === 's');
+        document.getElementById('btnI').classList.toggle('active', type === 'i');
+        if(type === 'i' && lMap) setTimeout(() => lMap.invalidateSize(), 200);
+    }
+
+    function detectMyLocation() {
+        if (!navigator.geolocation) return alert("GPS not supported");
+        document.getElementById('sidebar').innerHTML = `<p style="text-align:center; padding:50px;">Detecting GPS...</p>`;
+        navigator.geolocation.getCurrentPosition(
+            (pos) => fetchAllData(pos.coords.latitude, pos.coords.longitude, "Local Presence"),
+            () => alert("GPS Denied")
+        );
+    }
+
+    async function searchByCity() {
+        const city = document.getElementById('cityInput').value;
+        if(!city) return;
+        const gRes = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${city}&count=1`);
+        const gData = await gRes.json();
+        if(gData.results) fetchAllData(gData.results[0].latitude, gData.results[0].longitude, gData.results[0].name);
+    }
+
+    async function fetchAllData(lat, lon, locationName) {
+        try {
+            const [wRes, aRes] = await Promise.all([
+                fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,weather_code,precipitation,relative_humidity_2m&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto`),
+                fetch(`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}&current=us_aqi,pm2_5,pm10`)
+            ]);
+            renderUI(locationName, await wRes.json(), await aRes.json(), lat, lon);
+        } catch(e) { console.error(e); }
+    }
+
+    function getWeatherIcon(code) {
+        if (code <= 1) return '☀️';
+        if (code <= 3) return '☁️';
+        if (code >= 45 && code <= 48) return '🌫️';
+        if (code >= 51 && code <= 67) return '🌧️';
+        if (code >= 71 && code <= 77) return '❄️';
+        if (code >= 95) return '⛈️';
+        return '🌡️';
+    }
+
+    function getAQIPrecaution(aqi) {
+        if (aqi <= 50) return { label: "Good", color: "var(--safe)", tip: "Air is clean. Perfect for outdoor activities." };
+        if (aqi <= 100) return { label: "Moderate", color: "var(--warning)", tip: "Sensitive individuals should reduce heavy exertion." };
+        if (aqi <= 200) return { label: "Unhealthy", color: "#f97316", tip: "Wear a mask if you have respiratory issues." };
+        if (aqi <= 300) return { label: "Very Unhealthy", color: "var(--danger)", tip: "Avoid outdoor activities. Mask is highly recommended." };
+        return { label: "Hazardous/Toxic", color: "var(--severe)", tip: "MANDATORY N95 MASK. Stay indoors. Health emergency." };
+    }
+
+    function renderUI(name, weather, air, lat, lon) {
+        const sidebar = document.getElementById('sidebar');
+        const curW = weather.current;
+        const curA = air.current;
+        const aqi = curA.us_aqi;
+        const aqiMeta = getAQIPrecaution(aqi);
+        
+        let alerts = '';
+
+        // Fog Measure Logic (Patent Style)
+        if (curW.weather_code >= 45 && curW.weather_code <= 48) {
+            alerts += `
+                <div class="alert-card alert-high">
+                    <b>🌫️ FOG ACCIDENT RISK:</b> Dense fog measured. Visibility < 1km. 
+                    <br><small>• Use fog lights. • Reduce speed. • Maintain distance.</small>
+                </div>`;
+        } else if (curW.weather_code === 10 || curW.weather_code === 28) {
+            alerts += `<div class="alert-card alert-high" style="background:#f1f5f9; border-color:#94a3b8;"><b>🌫️ MIST:</b> Slight visibility reduction. Be cautious.</div>`;
+        }
+
+        // AQI Alert Logic
+        if (aqi > 300) {
+            alerts += `
+                <div class="alert-card alert-toxic">
+                    <b>😷 TOXIC AIR EMERGENCY:</b> AQI is ${aqi}. 
+                    <br><b>Precaution:</b> DO NOT go out without an N95 mask. Keep windows closed.
+                </div>`;
+        } else if (aqi > 150) {
+            alerts += `<div class="alert-card alert-critical"><b>⚠️ AIR WARNING:</b> Unhealthy pollution. Wear a face mask outdoors.</div>`;
+        }
+
+        // Map Update
+        document.getElementById('weatherMap').src = `https://zoom.earth/#view=${lat},${lon},10z/overlays=wind,precip`;
+        if(!lMap) {
+            lMap = L.map('liveMap').setView([lat, lon], 12);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(lMap);
+            lMarker = L.marker([lat, lon]).addTo(lMap);
+        } else {
+            lMap.setView([lat, lon], 12); lMarker.setLatLng([lat, lon]);
+        }
+
+        // Forecast Generation
+        const forecastHTML = weather.daily.time.map((date, i) => `
+            <div class="forecast-day">
+                <span>${new Date(date).toLocaleDateString('en', {weekday: 'short'})}</span>
+                <span class="f-icon">${getWeatherIcon(weather.daily.weather_code[i])}</span>
+                <span class="f-temp">${Math.round(weather.daily.temperature_2m_max[i])}° / ${Math.round(weather.daily.temperature_2m_min[i])}°</span>
+            </div>
+        `).join('');
+
+        sidebar.innerHTML = `
+            <div style="background:white; padding:20px; border-radius:12px; text-align:center; box-shadow: 0 4px 6px rgba(0,0,0,0.05);">
+                <h2 style="color:var(--primary)">${name}</h2>
+                <div style="font-size:3.5rem; font-weight:800; margin:5px 0;">${Math.round(curW.temperature_2m)}°C</div>
+                
+                <div style="margin-top:10px; padding:10px; border-radius:8px; background:${aqiMeta.color}; color:white;">
+                    <small>LIVE AQI</small>
+                    <div style="font-size:1.5rem; font-weight:bold;">${aqi} - ${aqiMeta.label}</div>
+                    <small>${aqiMeta.tip}</small>
+                </div>
+            </div>
+
+            <div style="margin-top:20px;">${alerts || '<p style="text-align:center; color:var(--safe)">✅ Local safety conditions are normal.</p>'}</div>
+
+            <div style="background:white; border-radius:10px; padding:15px; margin-top:15px; font-size:0.9rem;">
+                <b>Pollutant Measure:</b>
+                <div style="display:flex; justify-content:space-between; margin-top:5px;">
+                    <span>PM2.5: ${curA.pm2_5} µg/m³</span>
+                    <span>PM10: ${curA.pm10} µg/m³</span>
+                </div>
+            </div>
+
+            <div class="forecast-container">
+                <h4 style="margin-bottom:10px;">7-Day Safety Outlook</h4>
+                ${forecastHTML}
+            </div>
+        `;
+    }
+</script>
+</body>
+</html>
